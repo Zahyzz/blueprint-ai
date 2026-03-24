@@ -1,11 +1,32 @@
 import { NextRequest } from "next/server";
-import { supabaseAdmin } from "@/lib/supabase";
+
+function hasSupabase(): boolean {
+  return !!(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
+}
 
 export async function GET(
   _req: NextRequest,
   { params }: { params: { id: string } }
 ) {
   const projectId = params.id;
+
+  if (!hasSupabase()) {
+    return new Response(
+      JSON.stringify({
+        id: projectId,
+        description: "Demo project (no database configured)",
+        status: "completed",
+        github_repo_url: null,
+        agents: {},
+      }),
+      { headers: { "Content-Type": "application/json" } }
+    );
+  }
+
+  const { supabaseAdmin } = await import("@/lib/supabase");
 
   const { data: project, error: projectError } = await supabaseAdmin
     .from("projects")

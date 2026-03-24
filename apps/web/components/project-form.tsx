@@ -10,11 +10,10 @@ interface ProjectFormProps {
 export function ProjectForm({ githubToken }: ProjectFormProps) {
   const router = useRouter();
   const [description, setDescription] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = useCallback(
-    async (e: React.FormEvent) => {
+    (e: React.FormEvent) => {
       e.preventDefault();
 
       if (!description.trim()) {
@@ -27,50 +26,12 @@ export function ProjectForm({ githubToken }: ProjectFormProps) {
         return;
       }
 
-      setIsSubmitting(true);
-      setError(null);
-
-      try {
-        const res = await fetch("/api/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ description: description.trim(), githubToken }),
-        });
-
-        if (!res.ok) {
-          const data = await res.json();
-          throw new Error(data.error || "Failed to start generation");
-        }
-
-        // The response is SSE, but we need the projectId from the first event
-        const reader = res.body?.getReader();
-        if (!reader) throw new Error("No response body");
-
-        const decoder = new TextDecoder();
-        let projectId: string | null = null;
-
-        while (!projectId) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          const text = decoder.decode(value);
-          const match = text.match(/"projectId":"([^"]+)"/);
-          if (match) {
-            projectId = match[1];
-          }
-        }
-
-        reader.cancel();
-
-        if (projectId) {
-          router.push(`/generate/${projectId}`);
-        } else {
-          throw new Error("Failed to get project ID");
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Unknown error");
-        setIsSubmitting(false);
-      }
+      // Navigate to generate page with description + token as query params
+      const params = new URLSearchParams({
+        desc: description.trim(),
+        token: githubToken,
+      });
+      router.push(`/generate?${params.toString()}`);
     },
     [description, githubToken, router]
   );
@@ -87,7 +48,6 @@ export function ProjectForm({ githubToken }: ProjectFormProps) {
           placeholder="Describe your project in plain English..."
           rows={5}
           className="w-full px-4 py-3 bg-secondary/50 border border-border rounded-xl text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-foreground/20 focus:border-foreground/30 resize-none transition-all"
-          disabled={isSubmitting}
         />
         <div className="absolute bottom-3 right-3 text-xs text-muted-foreground/50">
           {description.length} chars
@@ -100,10 +60,10 @@ export function ProjectForm({ githubToken }: ProjectFormProps) {
 
       <button
         type="submit"
-        disabled={isSubmitting || !description.trim()}
+        disabled={!description.trim()}
         className="w-full py-3 bg-foreground text-background font-semibold rounded-xl hover:bg-foreground/90 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
       >
-        {isSubmitting ? "Starting generation..." : "Generate Architecture"}
+        Generate Architecture
       </button>
     </form>
   );

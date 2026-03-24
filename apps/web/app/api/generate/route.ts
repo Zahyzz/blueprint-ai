@@ -1,10 +1,22 @@
 import { NextRequest } from "next/server";
 import { orchestrateAgents } from "@/lib/agents/orchestrator";
-import { supabaseAdmin } from "@/lib/supabase";
 import type { ProgressEvent } from "@/lib/agents/types";
+import { randomUUID } from "crypto";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+function hasSupabase(): boolean {
+  return !!(
+    process.env.NEXT_PUBLIC_SUPABASE_URL &&
+    process.env.SUPABASE_SERVICE_ROLE_KEY
+  );
+}
+
+async function getSupabaseAdmin() {
+  const { supabaseAdmin } = await import("@/lib/supabase");
+  return supabaseAdmin;
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -17,22 +29,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Create project record
-    const { data: project, error: insertError } = await supabaseAdmin
-      .from("projects")
-      .insert({
-        user_id: githubToken ? "github-user" : "anonymous",
-        description,
-        status: "running",
-      })
-      .select()
-      .single();
+    let projectId: string;
 
-    if (insertError || !project) {
-      return new Response(
-        JSON.stringify({ error: "Failed to create project" }),
-        { status: 500, headers: { "Content-Type": "application/json" } }
-      );
+    if (hasSupabase()) {
+      const supabaseAdmin = await getSupabaseAdmin();
+      const { data: project, error: insertError } = await supabaseAdmin
+        .from("projects")
+        .insert({
+          user_id: githubToken ? "github-user" : "anonymous",
+          description,
+          status: "running",
+        })
+        .select()
+        .single();
+
+      if (insertError || !project) {
+        return new Response(
+          JSON.stringify({ error: "Failed to create project" }),
+          { status: 500, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      projectId = project.id;
+    } else {
+      projectId = randomUUID();
     }
 
     const encoder = new TextEncoder();
@@ -42,7 +61,7 @@ export async function POST(req: NextRequest) {
         const sendEvent = (event: ProgressEvent) => {
           controller.enqueue(
             encoder.encode(
-              `event: ${event.type}\ndata: ${JSON.stringify({ ...event, projectId: project.id })}\n\n`
+              `event: ${event.type}\ndata: ${JSON.stringify({ ...event, projectId })}\n\n`
             )
           );
         };
@@ -50,64 +69,68 @@ export async function POST(req: NextRequest) {
         try {
           const result = await orchestrateAgents(description, sendEvent);
 
-          // Save agent outputs to Supabase
-          for (const agentResult of result.results) {
-            await supabaseAdmin.from("agent_outputs").insert({
-              project_id: project.id,
-              agent_name: agentResult.agent,
-              model_used: agentResult.metadata?.model || "unknown",
-              output_json: agentResult.output || {},
-              tokens_used: agentResult.tokensUsed,
-              input_tokens: agentResult.metadata?.inputTokens || 0,
-              output_tokens: agentResult.metadata?.outputTokens || 0,
-              duration_ms: agentResult.durationMs,
-              status: agentResult.status,
-              error_message: agentResult.error || null,
-            });
-          }
+          if (hasSupabase()) {
+            const supabaseAdmin = await getSupabaseAdmin();
 
-          // Generate MCP resources
-          const architectOutput = result.results.find(
-            (r) => r.agent === "architect"
-          );
-          if (architectOutput?.output) {
-            const resources = [
-              {
-                resource_uri: "blueprint://architecture",
-                resource_name: "System Architecture",
-                content_json: architectOutput.output,
-              },
-              {
-                resource_uri: "blueprint://decisions",
-                resource_name: "Architecture Decisions",
-                content_json:
-                  architectOutput.output.key_decisions || [],
-              },
-              {
-                resource_uri: "blueprint://project-bible",
-                resource_name: "Project Bible",
-                content_json: {
-                  description,
-                  agents: Object.fromEntries(
-                    result.results.map((r) => [r.agent, r.output])
-                  ),
-                },
-              },
-            ];
-
-            for (const resource of resources) {
-              await supabaseAdmin.from("mcp_resources").insert({
-                project_id: project.id,
-                ...resource,
+            // Save agent outputs
+            for (const agentResult of result.results) {
+              await supabaseAdmin.from("agent_outputs").insert({
+                project_id: projectId,
+                agent_name: agentResult.agent,
+                model_used: agentResult.metadata?.model || "unknown",
+                output_json: agentResult.output || {},
+                tokens_used: agentResult.tokensUsed,
+                input_tokens: agentResult.metadata?.inputTokens || 0,
+                output_tokens: agentResult.metadata?.outputTokens || 0,
+                duration_ms: agentResult.durationMs,
+                status: agentResult.status,
+                error_message: agentResult.error || null,
               });
             }
-          }
 
-          // Update project status
-          await supabaseAdmin
-            .from("projects")
-            .update({ status: "completed" })
-            .eq("id", project.id);
+            // Generate MCP resources
+            const architectOutput = result.results.find(
+              (r) => r.agent === "architect"
+            );
+            if (architectOutput?.output) {
+              const resources = [
+                {
+                  resource_uri: "blueprint://architecture",
+                  resource_name: "System Architecture",
+                  content_json: architectOutput.output,
+                },
+                {
+                  resource_uri: "blueprint://decisions",
+                  resource_name: "Architecture Decisions",
+                  content_json:
+                    architectOutput.output.key_decisions || [],
+                },
+                {
+                  resource_uri: "blueprint://project-bible",
+                  resource_name: "Project Bible",
+                  content_json: {
+                    description,
+                    agents: Object.fromEntries(
+                      result.results.map((r) => [r.agent, r.output])
+                    ),
+                  },
+                },
+              ];
+
+              for (const resource of resources) {
+                await supabaseAdmin.from("mcp_resources").insert({
+                  project_id: projectId,
+                  ...resource,
+                });
+              }
+            }
+
+            // Update project status
+            await supabaseAdmin
+              .from("projects")
+              .update({ status: "completed" })
+              .eq("id", projectId);
+          }
         } catch (err) {
           const errorMessage =
             err instanceof Error ? err.message : "Unknown error";
@@ -117,10 +140,13 @@ export async function POST(req: NextRequest) {
             error: errorMessage,
           });
 
-          await supabaseAdmin
-            .from("projects")
-            .update({ status: "failed" })
-            .eq("id", project.id);
+          if (hasSupabase()) {
+            const supabaseAdmin = await getSupabaseAdmin();
+            await supabaseAdmin
+              .from("projects")
+              .update({ status: "failed" })
+              .eq("id", projectId);
+          }
         } finally {
           controller.close();
         }
